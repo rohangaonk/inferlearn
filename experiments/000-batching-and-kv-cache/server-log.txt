@@ -45,3 +45,20 @@ Capturing CUDA graphs (FULL): 35/35
 12:46:36 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 838.2 tokens/s, Running: 64 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 67.6%
 12:46:46 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 787.2 tokens/s, Running: 64 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 94.3%
 12:46:56 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 684.2 tokens/s, Running: 55 reqs, Waiting: 9 reqs, Finished: 0 reqs, Preemptions: 18, GPU KV cache usage: 100.0%
+(between these two lines: 64 x "POST /v1/completions HTTP/1.1" 200 OK)
+12:47:06 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 141.2 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 64 reqs, GPU KV cache usage: 0.0%
+12:47:16 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 0.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 0.0%
+
+## 128 requests (500 tokens each)
+12:58:06 Avg prompt throughput: 102.4 tokens/s, Avg generation throughput: 510.3 tokens/s, Running: 128 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 31.4%
+12:58:16 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 1587.2 tokens/s, Running: 128 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 94.3%
+12:58:26 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 1205.1 tokens/s, Running: 83 reqs, Waiting: 45 reqs, Finished: 0 reqs, Preemptions: 51, GPU KV cache usage: 100.0%
+12:58:36 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 836.0 tokens/s, Running: 59 reqs, Waiting: 69 reqs, Finished: 0 reqs, Preemptions: 28, GPU KV cache usage: 100.0%
+(55 x "POST /v1/completions HTTP/1.1" 200 OK)
+12:58:46 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 605.7 tokens/s, Running: 73 reqs, Waiting: 0 reqs, Finished: 55 reqs, Preemptions: 12, GPU KV cache usage: 38.1%
+(14 x 200 OK)
+12:58:56 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 893.9 tokens/s, Running: 59 reqs, Waiting: 0 reqs, Finished: 14 reqs, GPU KV cache usage: 58.7%
+(35 x 200 OK)
+12:59:06 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 631.0 tokens/s, Running: 24 reqs, Waiting: 0 reqs, Finished: 35 reqs, GPU KV cache usage: 35.9%
+(24 x 200 OK)
+12:59:16 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 130.2 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 24 reqs, GPU KV cache usage: 0.0%

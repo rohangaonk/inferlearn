@@ -69,6 +69,32 @@ Checked by hand: Qwen3-8B stores 36 layers × 8 KV heads × 128 dims × 2 (K, V)
 | 16 | **~245** (249.6 → 238.4) | ~15.3 | ~65 ms | 12% → 31% | 15× the throughput, each user −8% |
 | 64 | **838 peak** (749 → 838 → 787 → 684) | ~13.1 | ~76 ms | 31% → 100% | **18 preemptions**, 9 requests pushed back to waiting |
 
+**How the 64-request run ended:** all 64 requests returned `200 OK`, finishing in the
+12:46:56–12:47:06 window, so the whole run took **~40–45 s** for 32,000 tokens (~750 tokens/s overall).
+Sequentially, one request at a time, the same work would take 64 × 30 s ≈ 32 minutes.
+
+**Token accounting check:** (748.9 + 838.2 + 787.2 + 684.2 + 141.2) tokens/s × 10 s = **31,997 tokens**
+vs 64 × 500 = 32,000 expected. The log's windowed averages add up, so they can be trusted.
+
+| Requests at once | Peak tokens/s | Per request | Time per step | KV cache | Notes |
+|---|---|---|---|---|---|
+| 128 | **1,587 peak** (510 → 1,587 → 1,205 → 836 → 606 → 894 → 631) | ~12.4 at peak | ~81 ms | 31% → 100% | **91 preemptions** (51 + 28 + 12), up to 69 waiting |
+
+**128 requests: the ~800 tokens/s at 64 was not a ceiling.** My prediction before the run was that
+throughput would peak around 800 again. Wrong: it peaked at **1,587 tokens/s**. Time per step went
+60 → 64 → 76 → 81 ms for 1 → 16 → 64 → 128 requests. Doubling the batch barely changed the step,
+because each step is still dominated by reading the weights once. Throughput ≈ batch ÷ step time.
+
+The peak lasted one window. The cache filled at ~204 tokens per request (26,112 / 128, as predicted),
+then throughput tracked the number of running requests (83 running → 1,205; 59 → 836; ~14.5 per
+request). In the 12:58:46 window, 73 were running but only 606 tokens/s came out: that's when 69
+evicted requests were readmitted, so the GPU was likely rebuilding their KV cache (work the log
+doesn't count). Token check: 63,994 generated vs 64,000 expected; finished 55 + 14 + 35 + 24 = 128.
+The generation counter counts only new output tokens, never recomputed ones.
+
+Whole run ≈ 70 s (~900 tokens/s overall, better than 64's ~750). But **55 requests finished at
+~40 s and the last 24 at ~70 s**: more total output, much worse latency for the unlucky ones.
+
 ## Explanation
 
 **1. Single-request decode is memory-bound, and vLLM gets close to the limit.**
@@ -90,10 +116,16 @@ throughput because the step time grew from ~65 ms to ~76 ms.
 
 **4. When the KV cache fills, vLLM preempts.**
 The prediction held: 26,112 / 64 = 408 tokens each, short of the 508 needed. At 100% KV usage vLLM
-evicted requests (18 preemptions, `Running 55, Waiting 9`), freeing their KV cache. Evicted requests
-later have to **recompute their whole context** before they continue. That costs GPU work (throughput
-fell to 684 tokens/s) and gives those users a long stall. Average throughput hides this; latency
-percentiles would show it.
+evicted requests (18 preemptions, `Running 55, Waiting 9`), freeing their KV cache. Throughput fell to
+684 tokens/s. All 64 still completed, and the evicted ones finished in the same 10 s window as the
+rest, so at this scale their stall was at most a few seconds (the log can't resolve it further).
+Average throughput hides who got stalled; per-request latency percentiles would show it.
+
+*Open question:* the usual way vLLM resumes an evicted request is to **recompute** its context
+(prompt + tokens generated so far). For 9 requests that would be ~3,600 tokens of prefill, but the
+next window shows `Avg prompt throughput: 0.0`. Either recomputed tokens aren't counted in that
+number, or vLLM 0.35 (with its "extensible KV cache") resumed them another way. Check in the next
+experiment with the `/metrics` counters or the vLLM docs for this version.
 
 **5. Other things the startup log taught.**
 - Qwen's `generation_config.json` overrides vLLM's sampling defaults (temperature 0.6, top_k 20,
@@ -107,8 +139,11 @@ percentiles would show it.
 ### Lessons in one line each
 - Single-request speed ≈ memory bandwidth ÷ weight size.
 - Batching multiplies throughput because the weights are read once per step for all requests.
+- There is no fixed "GPU throughput": it's batch ÷ step time, and step time grows slowly while
+  decode is memory-bound (1,587 tokens/s at 128 vs 838 at 64).
 - KV cache capacity sets the useful batch size: tokens of capacity ÷ tokens per request.
-- Past that point, preemption wastes work and hurts some users badly while averages look fine.
+- Past that point, preemption wastes work and hurts some users badly while averages look fine
+  (128 requests: overall output went up, but the slowest requests took ~70 s vs ~40 s).
 - Always predict the number first; the arithmetic from the startup log was right every time.
 
 ## Next

@@ -12,3 +12,12 @@ time_utc,concurrency,gen_tokens_per_s,prompt_tokens_per_s,running,waiting,preemp
 12:46:36,64,838.2,0.0,64,0,0,67.6,true,peak
 12:46:46,64,787.2,0.0,64,0,0,94.3,true,
 12:46:56,64,684.2,0.0,55,9,18,100.0,true,KV cache full: preemption
+12:47:06,64,141.2,0.0,0,0,0,0.0,false,all 64 finished early in this window (all 200 OK)
+12:58:06,128,510.3,102.4,128,0,0,31.4,true,includes prefill of 128 prompts
+12:58:16,128,1587.2,0.0,128,0,0,94.3,true,peak
+12:58:26,128,1205.1,0.0,83,45,51,100.0,true,KV cache full: preemption
+12:58:36,128,836.0,0.0,59,69,28,100.0,true,55 finished at end of window
+12:58:46,128,605.7,0.0,73,0,12,38.1,true,evicted requests readmitted (likely recompute; not counted)
+12:58:56,128,893.9,0.0,59,0,0,58.7,true,14 finished
+12:59:06,128,631.0,0.0,24,0,0,35.9,true,35 finished
+12:59:16,128,130.2,0.0,0,0,0,0.0,false,last 24 finished early in window
