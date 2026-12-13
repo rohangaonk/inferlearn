@@ -1,0 +1,10 @@
+{
+  "app": "npx ts-node --prefer-ts-exts bin/inferlearn.ts",
+  "context": {
+    "instanceType": "g6.xlarge",
+    "rootVolumeGiB": 150,
+    "idleMinutes": 30,
+    "maxUptimeHours": 8,
+    "budgetUsd": 50
+  }
+}

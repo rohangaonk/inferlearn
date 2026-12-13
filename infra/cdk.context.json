@@ -1,0 +1,17 @@
+{
+  "availability-zones:account=044079590862:region=ap-south-1": [
+    "ap-south-1a",
+    "ap-south-1b",
+    "ap-south-1c"
+  ],
+  "ssm:account=044079590862:parameterName=/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id:region=ap-south-1": "ami-0203fe8ff53afb850",
+  "availability-zones:account=044079590862:region=us-east-1": [
+    "us-east-1a",
+    "us-east-1b",
+    "us-east-1c",
+    "us-east-1d",
+    "us-east-1e",
+    "us-east-1f"
+  ],
+  "ssm:account=044079590862:parameterName=/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id:region=us-east-1": "ami-01361368f5691f020"
+}

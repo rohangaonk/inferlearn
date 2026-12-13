@@ -1,0 +1,10 @@
+node_modules/
+cdk.out/
+*.js
+!infra/assets/*.js
+*.d.ts
+.venv/
+__pycache__/
+.DS_Store
+.env
+results/

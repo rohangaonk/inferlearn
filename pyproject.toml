@@ -1,0 +1,25 @@
+[project]
+name = "inferlearn"
+version = "0.1.0"
+description = "Learning inference engineering: serve, benchmark and tune open-weight LLMs"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "httpx>=0.27",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+]
+
+[dependency-groups]
+# Phase 0 notebooks: run small models by hand with PyTorch (MPS on the Mac)
+notebooks = [
+    "torch>=2.6",
+    "transformers>=4.56",
+    "accelerate>=1.0",
+    "jupyterlab>=4.2",
+    "ipykernel>=6.29",
+]
+
+[tool.uv]
+default-groups = ["notebooks"]
+package = false

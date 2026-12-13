@@ -1,0 +1,14 @@
+time_utc,concurrency,gen_tokens_per_s,prompt_tokens_per_s,running,waiting,preemptions,kv_cache_pct,full_window,note
+12:37:06,1,4.9,0.8,1,0,0,0.2,false,request started mid-window
+12:37:16,1,16.7,0.0,1,0,0,1.0,true,
+12:37:26,1,16.7,0.0,1,0,0,1.7,true,
+12:37:36,1,11.7,0.0,0,0,0,0.0,false,request finished mid-window
+12:41:56,16,9.2,12.8,16,0,0,3.9,false,requests started mid-window
+12:42:06,16,249.6,0.0,16,0,0,11.8,true,
+12:42:16,16,244.8,0.0,16,0,0,23.6,true,
+12:42:26,16,238.4,0.0,16,0,0,31.4,true,
+12:42:36,16,58.0,0.0,0,0,0,0.0,false,requests finished mid-window
+12:46:26,64,748.9,51.2,64,0,0,31.4,true,includes prefill of 64 prompts
+12:46:36,64,838.2,0.0,64,0,0,67.6,true,peak
+12:46:46,64,787.2,0.0,64,0,0,94.3,true,
+12:46:56,64,684.2,0.0,55,9,18,100.0,true,KV cache full: preemption

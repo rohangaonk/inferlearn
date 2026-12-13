@@ -1,0 +1,47 @@
+# vLLM 0.35.0 log excerpts, g6.xlarge (NVIDIA L4), Qwen/Qwen3-8B BF16, `vllm serve Qwen/Qwen3-8B --max-model-len 8192`
+# 2026-12-13. Startup lines (memory, timing), then the throughput log lines for 1, 16 and 64 concurrent requests.
+
+## Startup
+[weight_utils.py:505] Time spent downloading weights for Qwen/Qwen3-8B: 125.390002 seconds
+[weight_utils.py:1090] Filesystem type for checkpoints: EXT4. Checkpoint size: 15.26 GiB. Available RAM: 11.16 GiB.
+[weight_utils.py:1120] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre) and the checkpoint size (15.26 GiB) exceeds 90% of available RAM (11.16 GiB).
+[default_loader.py:572] Loading weights took 99.08 seconds
+[utils.py:415]   attention |    36 | FLASH_ATTN               | model.layers.[0-35].self_attn.attn
+[utils.py:415]   linear    |   146 | unquantized [w=bfloat16] | model.embed_tokens, model.layers.[0-35].self_attn.{qkv_proj,o_proj}, model.layers.[0-35].mlp.{gate_up_proj,down_proj}, lm_head
+[model_runner.py:461] Model loading took 15.27 GiB memory and 238.668026 seconds
+[topk_topp_sampler.py:119] Using FlashInfer for top-p & top-k sampling.
+[torch_utils.py:302] Reducing Torch threads from 2 to 1 for serving.
+[utils.py:428] Using LBNHC KV cache layout.
+[backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 19.32 s
+[torch/_inductor/utils.py:1806] Not enough SMs to use max_autotune_gemm mode
+[monitor.py:62] [backbone] torch.compile took 30.80 s in total
+flashinfer.jit: Building JIT module sampling; this can take several minutes on first use.
+[gpu_worker.py:866] Available KV cache memory: 5.45 GiB
+Capturing CUDA graphs (PIECEWISE): 51/51
+Capturing CUDA graphs (FULL): 35/35
+[model_runner.py:1247] Graph capturing finished in 13 secs, took 0.53 GiB
+[gpu_worker.py:1237] Free memory on device (21.83/22.08 GiB) on startup. Desired GPU memory utilization is (1.0, 22.08 GiB). Actual usage is 15.44 GiB for consumed memory (weights + non-torch), 1.19 GiB for peak activation, and 0.53 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=5132954112` (4.78 GiB) to fit into requested memory, or `--kv-cache-memory=4860324352` (4.53 GiB) to fully utilize gpu memory. Current kv cache memory in use is 5.45 GiB.
+[extensible_kv_cache.py:710] Memory after warmup: 5.76 GiB free, 0.07 GiB committed to the KV cache, 1.19 GiB kept for transient activations (1.19 GiB allocated at peak, 0.55 GiB of torch reservation growth); 408 KV cache blocks (3.59 GiB) fit within the requested 22.08 GiB. Torch may reserve up to 17.31 GiB.
+[kv_cache_utils.py:1218] GPU KV cache size: 26,112 tokens, Maximum concurrency for 8,192 tokens per request: 3.19x
+[extensible_kv_cache.py:546] Extended KV cache to 408 blocks (3.59 GiB).
+[core.py:445] init engine (profile, create kv cache, warmup model) took 188.23 s (compilation: 30.80 s)
+[model.py:2156] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'temperature': 0.6, 'top_k': 20, 'top_p': 0.95}`.
+
+## 1 request (500 tokens)
+12:37:06 Avg prompt throughput: 0.8 tokens/s, Avg generation throughput: 4.9 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 0.2%
+12:37:16 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 16.7 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 1.0%
+12:37:26 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 16.7 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 1.7%
+12:37:36 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 11.7 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 1 reqs, GPU KV cache usage: 0.0%
+
+## 16 requests (500 tokens each)
+12:41:56 Avg prompt throughput: 12.8 tokens/s, Avg generation throughput: 9.2 tokens/s, Running: 16 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 3.9%
+12:42:06 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 249.6 tokens/s, Running: 16 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 11.8%
+12:42:16 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 244.8 tokens/s, Running: 16 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 23.6%
+12:42:26 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 238.4 tokens/s, Running: 16 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 31.4%
+12:42:36 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 58.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 16 reqs, GPU KV cache usage: 0.0%
+
+## 64 requests (500 tokens each)
+12:46:26 Avg prompt throughput: 51.2 tokens/s, Avg generation throughput: 748.9 tokens/s, Running: 64 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 31.4%
+12:46:36 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 838.2 tokens/s, Running: 64 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 67.6%
+12:46:46 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 787.2 tokens/s, Running: 64 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 94.3%
+12:46:56 Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 684.2 tokens/s, Running: 55 reqs, Waiting: 9 reqs, Finished: 0 reqs, Preemptions: 18, GPU KV cache usage: 100.0%
