@@ -111,6 +111,8 @@ The result JSON is in `~/inferlearn/results/bench/` on the box; `scripts/down.sh
 29.1 tok/s × 16.4 GB = **~477 GB/s, ~80% of 600 GB/s**. The L4 reached 91%. The prediction of
 ~33 tok/s assumed the same efficiency. Not yet explained. One guess: fixed per-step costs
 (sampling, scheduling, kernel launches) weigh more when the whole step is 34 ms instead of 60 ms.
+*Answered in [003](../003-fp8-kv-cache/README.md): this card measures 516 GB/s, not 600, so the
+single request used 92% of its real bandwidth.*
 
 **2. Batching works the same way.** 16 requests: ~14× the throughput, each user 10% slower
 (L4: 15×, −8%). The weights are still read once per step for every request in the batch.
