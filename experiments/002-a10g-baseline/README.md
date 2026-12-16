@@ -68,6 +68,12 @@ Compared with the L4 (000):
 
 ### 256 requests at once (001's benchmark), fresh server
 
+*The startup line above (25,600 tokens) is from the first server of the day, which compiled the
+model fresh. This benchmark ran on a restart that loaded the compile from cache, which gets a bigger
+KV cache: **30,208 tokens** (472 blocks), confirmed by a rerun in
+[003](../003-fp8-kv-cache/README.md) that matched these numbers. The ladder above did run with
+25,600.*
+
 | | L4 (001 run C) | A10G |
 |---|---|---|
 | Duration | 191.8 s | **127.9 s** |
