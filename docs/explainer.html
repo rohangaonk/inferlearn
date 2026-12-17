@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From one request to an FP8 KV cache</title>
+<meta name="claude:search" content="An illustrated explainer of four LLM serving experiments with vLLM and Qwen3-8B: from a single request to batches of 256 on an NVIDIA L4 until the KV cache fills and requests get preempted, then the same benchmarks on an A10G and an FP8 KV cache compared one setting at a time. It has an interactive batch and KV cache simulator, charts of throughput, cache use and latency percentiles, and diagrams of the request lifecycle, capped batch waves and startup memory.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#dff1f7,#06222e);--paper:light-dark(#ffffff,#0b2d3b);--ink:light-dark(#06222e,#e4f3f8);
+--mute:light-dark(#3f5f6b,#9dbdc8);--line:light-dark(#06222e26,#e4f3f82e);--soft:light-dark(#06222e0d,#e4f3f812);
+--acc:light-dark(#e8186b,#ff4f8f);--s1:light-dark(#257de0,#338ced);--s1b:light-dark(#8fc0f2,#1d5ea6);
+--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00a383,#00a888)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere;font-size:.92em}html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,5vw,52px);max-width:18ch}
+h2{font-size:clamp(26px,3.4vw,38px);max-width:24ch;margin-bottom:14px}
+h3{font-size:19px;margin:28px 0 8px}
+p{max-width:68ch;margin:0 0 14px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+section{padding:64px 0;border-top:1px solid var(--line)}
+section.ice{background:var(--bg)}
+.lede{font-size:18px;color:var(--mute);max-width:62ch;margin-top:14px}
+.ch{font:500 14px "Space Grotesk",sans-serif;color:var(--acc);margin-bottom:10px}
+nav{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--line)}
+nav .scroll{display:flex;gap:4px;white-space:nowrap;padding:6px 0}
+nav a{color:var(--ink);text-decoration:none;font-size:14px;padding:10px 12px;border-radius:8px}
+nav a:hover,nav a:focus-visible{background:var(--soft)}
+@media(max-width:900px){nav{position:static}}
+a{color:var(--s1)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+
+/* hero */
+.hero{background:var(--bg);padding:48px 0 56px}
+.hgrid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:40px;align-items:start;margin-top:28px}
+@media(max-width:900px){.hgrid{grid-template-columns:minmax(0,1fr)}}
+.sim{background:var(--paper);border-radius:14px;padding:20px;box-shadow:0 1px 0 var(--line)}
+.ctl{margin-bottom:14px}
+.ctl label{display:flex;justify-content:space-between;font-size:14px;color:var(--mute);gap:8px}
+.ctl label b{color:var(--ink);font:600 16px "Space Grotesk",sans-serif}
+input[type=range]{width:100%;height:44px;accent-color:var(--s1)}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 18px}
+button{font:500 14px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}
+.kv{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px}
+.kv i{aspect-ratio:1;border-radius:2px;background:var(--soft);display:block}
+.kv i.a{background:var(--s1)}.kv i.b{background:var(--s1b)}
+.cap{font-size:13px;color:var(--mute);margin:8px 0 0}
+.wait{display:flex;flex-wrap:wrap;gap:3px;min-height:14px;margin-top:8px}
+.wait i{width:9px;height:9px;border-radius:50%;background:var(--acc);display:block}
+.readout{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0 6px}
+@media(max-width:560px){.readout{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.readout div{border-top:2px solid var(--ink);padding-top:6px}
+.readout span{display:block;font-size:13px;color:var(--mute)}
+.readout b{font:600 26px/1.1 "Space Grotesk",sans-serif}
+.readout .bad b{color:var(--acc)}
+.stepbar{display:flex;height:26px;border-radius:6px;overflow:hidden;gap:2px;margin-top:6px}
+.stepbar div{height:100%}
+.status{font-weight:600;margin-top:12px;min-height:1.6em}
+.status.bad{color:var(--acc)}
+
+/* figures */
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px;margin:26px 0}
+.big div{border-top:2px solid var(--ink);padding-top:8px}
+.big b{display:block;font:600 clamp(30px,4vw,42px)/1 "Space Grotesk",sans-serif}
+.big .hot b{color:var(--acc)}
+.big span{font-size:14px;color:var(--mute)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:start}
+@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr)}}
+figure{margin:24px 0}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:68ch}
+svg.d{width:100%;height:auto;display:block;color:var(--ink);font-family:Inter,sans-serif}
+.ftitle{font:600 16px "Space Grotesk",sans-serif;margin-bottom:6px}
+
+/* bar rows */
+.rows{display:grid;gap:10px}
+.row{display:grid;grid-template-columns:92px minmax(0,1fr) 112px;gap:12px;align-items:center;font-size:14px}
+.row .lab{color:var(--mute)}
+.row .tr{height:28px;background:var(--soft);border-radius:4px;position:relative}
+.row .fl{height:100%;border-radius:0 4px 4px 0;background:var(--s1)}
+.row .v{font:600 16px "Space Grotesk",sans-serif;text-align:right}
+.row .v small{display:block;font:400 12px Inter,sans-serif;color:var(--mute)}
+.stall{background:repeating-linear-gradient(45deg,var(--acc) 0 3px,transparent 3px 7px);border-radius:0 4px 4px 0}
+.mem{display:flex;height:46px;gap:2px;border-radius:6px;overflow:hidden;margin:10px 0}
+.mem div{display:flex;align-items:center;padding:0 8px;font-size:13px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--mute);margin:4px 0 8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+
+/* charts */
+.chart{position:relative}
+.chart svg{width:100%;display:block;color:var(--ink);font:12px Inter,sans-serif;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--paper);font-size:13px;padding:8px 10px;border-radius:8px;opacity:0;transition:opacity .1s;white-space:nowrap;z-index:2}
+.tip b{font-weight:600}
+
+/* range dots */
+.rng{position:relative;height:28px;background:var(--soft);border-radius:4px}
+.rng .ln{position:absolute;top:13px;height:2px;background:currentColor}
+.rng .dt{position:absolute;top:7px;width:14px;height:14px;margin-left:-7px;border-radius:50%;border:2px solid var(--paper);background:currentColor}
+.rng .dt.o{background:var(--paper);border:3px solid currentColor}
+
+table{border-collapse:collapse;width:100%;font-size:15px;margin:12px 0}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:13px;color:var(--mute)}
+.ok{color:var(--s3);font-weight:600}.no{color:var(--acc);font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;margin-top:20px}
+.cards div{background:var(--paper);border-radius:12px;padding:18px}
+.cards h3{margin:0 0 6px}
+.cards p{font-size:15px;margin:0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+footer{padding:28px 0 48px;font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="ch">Experiments 000–003 · Qwen3-8B · vLLM 0.35 · L4, then A10G</div>
+    <h1>Throughput is batch ÷ step time, until the KV cache runs out</h1>
+    <p class="lede">One request ran at 16.7 tokens/s. 128 at once peaked at 1,587. After that, the 26,112-token KV cache was full: vLLM started evicting requests, throughput got noisy, and some users waited minutes. Move the sliders to see why (the simulator models the L4). Chapters 8–11 add day two: a faster GPU and an FP8 KV cache.</p>
+    <div class="hgrid">
+      <div>
+        <div class="ctl"><label for="n">Requests at once <b id="nv">64</b></label><input id="n" type="range" min="1" max="256" value="64"></div>
+        <div class="ctl"><label for="c">Tokens in each request so far (prompt + output) <b id="cv">400</b></label><input id="c" type="range" min="8" max="628" step="4" value="400"></div>
+        <div class="presets" id="presets"></div>
+        <div class="readout">
+          <div><span>Running</span><b id="rRun"></b></div>
+          <div id="wBox"><span>Waiting / evicted</span><b id="rWait"></b></div>
+          <div><span>Time per step</span><b id="rStep"></b></div>
+          <div><span>Total tokens/s</span><b id="rTps"></b></div>
+        </div>
+        <div class="status" id="status" aria-live="polite"></div>
+        <p class="cap">Toy model fitted to the measured points: step = (16.4 GB of weights + KV cache read) ÷ 274 GB/s + 0.06 ms per running request. It reproduces 60 ms at 1 request, ~65 ms at 16, ~76 ms at 64 and ~81 ms at 128 (measured). It shows the steady state; real runs also lose time rebuilding evicted requests.</p>
+      </div>
+      <div class="sim">
+        <div class="ftitle">KV cache: 408 blocks × 64 tokens = 26,112 tokens</div>
+        <div class="kv" id="kv" role="img" aria-label="KV cache block grid"></div>
+        <p class="cap">Each colour band is one running request's blocks. Grey blocks are free.</p>
+        <div class="ftitle" style="margin-top:16px">Requests that don't fit</div>
+        <div class="wait" id="wait"></div>
+        <div class="ftitle" style="margin-top:18px">One decode step: what the GPU reads from memory</div>
+        <div class="stepbar" id="stepbar"></div>
+        <div class="legend"><span><i style="background:var(--ink)"></i>weights, 16.4 GB (fixed)</span><span><i style="background:var(--s1)"></i>KV cache of running requests</span><span><i style="background:var(--s3)"></i>per-request overhead</span></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav><div class="wrap scroll">
+  <a href="#one">1 · One request</a><a href="#batch">2 · Batching</a><a href="#memory">3 · Memory budget</a><a href="#wall">4 · The wall</a><a href="#users">5 · What users feel</a><a href="#cap">6 · Capping the batch</a><a href="#next">7 · Scorecard</a><a href="#a10g">8 · A faster GPU</a><a href="#fp8">9 · FP8 KV cache</a><a href="#trap">10 · Compile trap</a><a href="#today">11 · Scorecard 2</a>
+</div></nav>
+
+<section id="one">
+  <div class="wrap two">
+    <div>
+      <div class="ch">Chapter 1 · Experiment 000</div>
+      <h2>A single request is limited by memory bandwidth, not compute</h2>
+      <p>To produce one token, the GPU reads all 16.4 GB of weights from memory once. The math on those weights takes almost no time; waiting for the bytes to arrive is the cost. So the speed limit is bandwidth ÷ model size: 300 GB/s ÷ 16.4 GB ≈ <b>19 tokens/s</b>. That was the prediction.</p>
+      <p>Measured: <b>16.7 tokens/s</b>, a 60 ms step. 16.7 × 16.4 GB = 274 GB/s, <b>91% of the L4's peak</b>. vLLM nearly saturates the memory bus. The last 9% goes to bandwidth that never reaches the advertised peak, sampling, scheduling and reading the (tiny) KV cache.</p>
+      <div class="big">
+        <div><b>16.7</b><span>tokens/s, one request</span></div>
+        <div><b>274 GB/s</b><span>effective bandwidth</span></div>
+        <div class="hot"><b>91%</b><span>of the 300 GB/s peak</span></div>
+      </div>
+    </div>
+    <figure>
+      <svg class="d" viewBox="0 0 520 330" role="img" aria-label="One request: each 60 ms step streams 16.4 GB of weights over the memory bus to the compute units, which produce one token. Compute sits mostly idle.">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+        <rect x="10" y="30" width="170" height="230" rx="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <text x="95" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">GPU memory (HBM, 22 GiB)</text>
+        <rect x="24" y="44" width="142" height="150" rx="6" fill="currentColor" opacity=".88"/>
+        <text x="95" y="114" text-anchor="middle" font-size="14" font-weight="600" fill="var(--paper)">Weights</text>
+        <text x="95" y="132" text-anchor="middle" font-size="12" fill="var(--paper)">16.4 GB · 36 layers</text>
+        <rect x="24" y="202" width="142" height="22" rx="4" fill="var(--s1)"/>
+        <text x="95" y="217" text-anchor="middle" font-size="11" fill="#fff">KV cache 3.6 GiB</text>
+        <rect x="24" y="230" width="142" height="20" rx="4" fill="none" stroke="currentColor" stroke-dasharray="3 3"/>
+        <text x="95" y="244" text-anchor="middle" font-size="11" fill="currentColor">activations, graphs</text>
+        <line x1="182" y1="120" x2="338" y2="120" stroke="var(--acc)" stroke-width="10"/>
+        <line x1="182" y1="120" x2="336" y2="120" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="260" y="100" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">reads all weights</text>
+        <text x="260" y="146" text-anchor="middle" font-size="12" fill="currentColor">300 GB/s peak</text>
+        <text x="260" y="162" text-anchor="middle" font-size="12" fill="currentColor">274 GB/s measured</text>
+        <rect x="340" y="70" width="170" height="100" rx="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <text x="425" y="62" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Compute (SMs)</text>
+        <g fill="currentColor" opacity=".18">
+          <rect x="354" y="84" width="30" height="30" rx="3"/><rect x="390" y="84" width="30" height="30" rx="3"/><rect x="426" y="84" width="30" height="30" rx="3"/><rect x="462" y="84" width="30" height="30" rx="3"/>
+          <rect x="354" y="122" width="30" height="30" rx="3"/><rect x="390" y="122" width="30" height="30" rx="3"/><rect x="426" y="122" width="30" height="30" rx="3"/><rect x="462" y="122" width="30" height="30" rx="3"/>
+        </g>
+        <rect x="354" y="84" width="30" height="30" rx="3" fill="var(--s1)"/>
+        <text x="425" y="190" text-anchor="middle" font-size="12" fill="currentColor">mostly waiting for bytes</text>
+        <line x1="425" y1="200" x2="425" y2="256" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="380" y="262" width="90" height="34" rx="17" fill="var(--s1)"/>
+        <text x="425" y="284" text-anchor="middle" font-size="13" font-weight="600" fill="#fff">1 token</text>
+        <text x="425" y="318" text-anchor="middle" font-size="12" fill="currentColor">every 60 ms → 16.7 tok/s</text>
+      </svg>
+      <figcaption>One request, one step: the whole model crosses the memory bus to make one token, while most compute units sit idle.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="batch" class="ice">
+  <div class="wrap">
+    <div class="ch">Chapter 2 · Experiment 000</div>
+    <h2>Batching shares one weight read across every request</h2>
+    <p>If the weights are being read anyway, use them for many requests in the same step. 16 requests: the step grew from 60 to ~65 ms but produced 16 tokens instead of one. <b>15× the throughput, each user only 8% slower.</b> This is the core idea of continuous batching.</p>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Total output tokens/s by number of requests at once (peak 10 s window)</div>
+        <div class="rows" id="tpsRows"></div>
+        <figcaption>Decode throughput, vLLM log averages. 128 peaked for one window only, then the KV cache filled (chapter 4).</figcaption>
+      </figure>
+      <figure>
+        <div class="ftitle">Time per step and speed per user</div>
+        <div class="rows" id="stepRows"></div>
+        <figcaption>Doubling the batch from 64 to 128 added just 5 ms per step. The weight read still dominates; what grows is the KV cache read.</figcaption>
+      </figure>
+    </div>
+    <figure>
+      <svg class="d" viewBox="0 0 900 210" role="img" aria-label="Comparison: one request reads 16.4 GB of weights to make 1 token in 60 ms; 64 requests read the same 16.4 GB plus 3.5 GB of KV cache to make 64 tokens in 76 ms.">
+        <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+        <text x="0" y="22" font-size="13" font-weight="600" fill="currentColor">1 request</text>
+        <rect x="110" y="8" width="420" height="22" rx="4" fill="currentColor" opacity=".88"/>
+        <text x="320" y="24" text-anchor="middle" font-size="12" fill="var(--paper)">16.4 GB weights</text>
+        <line x1="540" y1="19" x2="640" y2="19" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)"/>
+        <text x="590" y="12" text-anchor="middle" font-size="11" fill="currentColor">60 ms</text>
+        <circle cx="660" cy="19" r="7" fill="var(--s1)"/>
+        <text x="678" y="24" font-size="13" fill="currentColor">1 token</text>
+        <text x="0" y="112" font-size="13" font-weight="600" fill="currentColor">64 requests</text>
+        <rect x="110" y="98" width="420" height="22" rx="4" fill="currentColor" opacity=".88"/>
+        <text x="320" y="114" text-anchor="middle" font-size="12" fill="var(--paper)">same 16.4 GB weights, read once</text>
+        <rect x="110" y="124" width="90" height="16" rx="3" fill="var(--s1)"/>
+        <text x="206" y="136" font-size="11" fill="currentColor">+ 3.5 GB KV cache (every request's history)</text>
+        <line x1="540" y1="112" x2="640" y2="112" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)"/>
+        <text x="590" y="105" text-anchor="middle" font-size="11" fill="currentColor">76 ms</text>
+        <g id="dots64" fill="var(--s1)"></g>
+        <text x="660" y="196" font-size="13" fill="currentColor">64 tokens: 838 tok/s total, 13.1 each</text>
+      </svg>
+      <figcaption>What changes between 1 and 64 requests: the weight read is shared; the only new cost is reading each request's KV cache.</figcaption>
+    </figure>
+    <p><b>The catch:</b> the KV cache grows with every token. Throughput sagged as requests got longer (16 requests: 249.6 → 238.4; 64: 838 → 787), because at 94% usage each step also reads ~3.5 GB of KV cache. And the cache is finite.</p>
+  </div>
+</section>
+
+<section id="memory">
+  <div class="wrap">
+    <div class="ch">Chapter 3 · Startup log, experiment 000</div>
+    <h2>Only 3.6 GiB of the 22 GiB is left for the KV cache</h2>
+    <p>The startup log shows where the memory goes. After weights, activations and CUDA graphs, vLLM allocated 408 blocks of KV cache. That number decides how many requests can be in flight.</p>
+    <figure>
+      <div class="ftitle">GPU memory at startup (GiB of 22.08 visible)</div>
+      <div class="mem" id="mem"></div>
+      <div class="legend" id="memLeg"></div>
+    </figure>
+    <div class="two">
+      <div>
+        <h3>One token of KV cache = 144 KiB</h3>
+        <p>For every token in the context, each of the 36 layers keeps a key and a value vector for each of its 8 KV heads:</p>
+        <p><code>36 layers × 8 KV heads × 128 dims × 2 (K and V) × 2 bytes = 147,456 B = 144 KiB</code></p>
+        <p>26,112 tokens × 144 KiB = 3.59 GiB, matching the log exactly. A 500-token reply holds ~70 MB of cache by the end.</p>
+      </div>
+      <figure>
+        <div class="ftitle">How many requests fit at once = 26,112 ÷ tokens per request</div>
+        <div class="rows" id="fitRows"></div>
+        <figcaption>Each 000 request needed ~508 tokens (8 prompt + 500 output); each 001 request needed 628 (128 + 500). Requests grow, so the batch that fits shrinks as they generate.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="wall" class="ice">
+  <div class="wrap">
+    <div class="ch">Chapter 4 · Experiment 000, 64 and 128 requests</div>
+    <h2>When the cache hits 100%, vLLM evicts requests and throughput falls</h2>
+    <p>The prediction for 64 requests: 26,112 ÷ 64 = 408 tokens each, short of the 508 needed. Trouble once each request passes ~408 tokens. That's what happened: the cache filled in the fourth window, 18 preemptions, 9 requests pushed back to waiting. At 128 the cache filled at ~204 tokens each, and evictions cascaded: 51, then 28, then 12.</p>
+    <div class="legend"><span><i style="background:var(--s1)"></i>64 requests</span><span><i style="background:var(--s2)"></i>128 requests</span><span><i style="background:var(--acc);border-radius:50%"></i>window with preemptions</span></div>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Output tokens/s, 10 s log windows</div>
+        <div class="chart" id="chTps"><svg></svg><div class="tip"></div></div>
+        <figcaption>x = seconds since the first window. First window includes prompt prefill; last window is partial (requests finished early in it).</figcaption>
+      </figure>
+      <figure>
+        <div class="ftitle">KV cache usage, %</div>
+        <div class="chart" id="chKv"><svg></svg><div class="tip"></div></div>
+        <figcaption>Both runs pin at 100%. Evictions free memory: at 128 the cache drops to 38% while evicted requests wait to come back.</figcaption>
+      </figure>
+    </div>
+    <div class="two">
+      <figure>
+        <div class="ftitle">128 requests: running vs waiting in each window</div>
+        <div class="legend"><span><i style="background:var(--s2)"></i>running</span><span><i style="background:var(--acc)"></i>waiting (evicted)</span></div>
+        <div class="chart" id="chRun"><svg></svg><div class="tip"></div></div>
+        <figcaption>Throughput tracked the running count: ~14.5 tokens/s per running request. At t=40, 73 were running but only 606 tokens/s came out: readmitted requests were likely rebuilding their KV cache, work the log doesn't count.</figcaption>
+      </figure>
+      <figure>
+        <svg class="d" viewBox="0 0 520 300" role="img" aria-label="Request lifecycle in vLLM: waiting, then running when KV blocks are free, then finished. When the cache is full, a running request is preempted: its blocks are freed and it goes back to waiting, then is readmitted and must rebuild its KV cache.">
+          <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+          <marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--acc)"/></marker></defs>
+          <rect x="10" y="40" width="120" height="50" rx="25" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <text x="70" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Waiting</text>
+          <rect x="200" y="40" width="120" height="50" rx="25" fill="var(--s1)"/>
+          <text x="260" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="#fff">Running</text>
+          <rect x="390" y="40" width="120" height="50" rx="25" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <text x="450" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Finished</text>
+          <line x1="132" y1="65" x2="196" y2="65" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar3)"/>
+          <text x="164" y="30" text-anchor="middle" font-size="11" fill="currentColor">blocks free:</text>
+          <text x="164" y="44" text-anchor="middle" font-size="11" fill="currentColor">admit + prefill</text>
+          <line x1="322" y1="65" x2="386" y2="65" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar3)"/>
+          <text x="354" y="44" text-anchor="middle" font-size="11" fill="currentColor">500 tokens</text>
+          <path d="M260 92 C260 170 260 170 260 196" fill="none" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar4)"/>
+          <text x="270" y="140" font-size="11" fill="currentColor">KV cache 100%:</text>
+          <text x="270" y="154" font-size="11" fill="currentColor">needs a new block</text>
+          <rect x="195" y="200" width="130" height="50" rx="25" fill="none" stroke="var(--acc)" stroke-width="2"/>
+          <text x="260" y="230" text-anchor="middle" font-size="14" font-weight="600" fill="var(--acc)">Preempted</text>
+          <path d="M195 225 C70 225 70 160 70 94" fill="none" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar4)"/>
+          <text x="18" y="270" font-size="11" fill="currentColor">its blocks are freed, back to the queue;</text>
+          <text x="18" y="285" font-size="11" fill="currentColor">on readmit, its KV cache is recomputed (chapter 8)</text>
+        </svg>
+        <figcaption>The detour that costs time: a preempted request loses its KV cache and must get it back before it can generate again.</figcaption>
+      </figure>
+    </div>
+    <div class="big">
+      <div><b>~40 s</b><span>64 requests, all done (32,000 tokens, ~750 tok/s overall)</span></div>
+      <div><b>~70 s</b><span>128 requests, all done (~900 tok/s overall)</span></div>
+      <div class="hot"><b>40 s vs 70 s</b><span>at 128: 55 requests finished at ~40 s, the last 24 at ~70 s</span></div>
+    </div>
+    <p><b>Averages hide who got stalled.</b> 128 requests delivered more total output than 64, but the unlucky ones took nearly twice as long. That question, what each request experiences, is experiment 001.</p>
+  </div>
+</section>
+
+<section id="users">
+  <div class="wrap">
+    <div class="ch">Chapter 5 · Experiment 001, 256 requests at t=0</div>
+    <h2>Under overload, half the users start in 5 s and the rest wait minutes</h2>
+    <p>256 requests (128-token prompt, 500 output tokens) all sent at once, timed per token by <code>vllm bench serve</code>. Only ~41 fit fully in the cache (26,112 ÷ 628). Runs A and C are the same uncapped server; B is capped at 40 running requests.</p>
+    <div class="legend"><span><i style="background:var(--s1)"></i>A · uncapped</span><span><i style="background:var(--s2)"></i>B · capped at 40</span><span><i style="background:var(--s3)"></i>C · uncapped again</span><span>● p50 &nbsp; ○ p95</span></div>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Time to first token, seconds (p50 to p95)</div>
+        <div class="rows" id="ttftRows"></div>
+        <figcaption>Uncapped: 128-token prompts need only 2 blocks each, so over half the requests started within ~5 s. The rest waited for memory to free. Mean TTFT (42–55 s) is 8–10× the median: two groups of users.</figcaption>
+      </figure>
+      <figure>
+        <div class="ftitle">End-to-end time per request, seconds (p50 to p95)</div>
+        <div class="rows" id="e2eRows"></div>
+        <figcaption>For reference, one request alone takes 500 ÷ 16.7 ≈ 30 s.</figcaption>
+      </figure>
+    </div>
+    <h3>The gap between TPOT and ITL is the time spent stalled</h3>
+    <p>ITL (inter-token latency) p50 is the gap between tokens in a normal step, so it's the engine's step time. TPOT is a request's whole decode time ÷ its tokens, pauses included. Uncapped, a typical request spent a third to two fifths of its decode time paused.</p>
+    <figure>
+      <div class="ftitle">Per-token time at p50, ms: normal step (solid) + stall (hatched) = TPOT</div>
+      <div class="rows" id="tpotRows"></div>
+      <figcaption>Capped, TPOT ≈ ITL: no stalls at all. Uncapped ITL p99 was 518–570 ms: single half-second gaps from preemption and big prefill steps.</figcaption>
+    </figure>
+    <p><b>Same config, 12% apart.</b> A and C used identical settings but averaged 593 vs 667 tokens/s. Which requests get evicted depends on tiny timing differences, and evictions cascade. One run of an overloaded server isn't a measurement.</p>
+  </div>
+</section>
+
+<section id="cap" class="ice">
+  <div class="wrap">
+    <div class="ch">Chapter 6 · Experiment 001, run B</div>
+    <h2>Capping at 40 stopped preemption but cost more than preemption did</h2>
+    <p>The guess: cap the batch at 40 so nothing gets evicted, and throughput should go up. It went down. With the cap, requests ran in lockstep waves: 40 start, generate 500 tokens together, finish together, the next 40 start.</p>
+    <figure>
+      <div class="chart" id="chWave"><svg></svg><div class="tip"></div></div>
+      <figcaption>Run B reconstructed from the arithmetic: 256 ÷ 40 = 7 waves, each ≈ 500 steps × 80 ms ≈ 40 s, so 7 × 40 s ≈ 280 s (measured 279.8 s). TTFT p50 of 123 s ≈ 3 waves waited; p95 of 246 s ≈ 6 waves.</figcaption>
+    </figure>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Average output tokens/s over the whole run</div>
+        <div class="rows" id="avgRows"></div>
+      </figure>
+      <figure>
+        <div class="ftitle">Run duration, seconds</div>
+        <div class="rows" id="durRows"></div>
+      </figure>
+    </div>
+    <p><b>Why:</b> throughput ≈ running requests ÷ step time. 40 ÷ 80 ms ≈ 500 tokens/s. Uncapped, 128+ requests ran at ~86 ms per step; preemption wasted some of that, but less than running only 40. The cap was also too cautious: it reserves a full 628 tokens per request, but requests only reach that size at the very end. The best cap is somewhere between 40 and uncapped.</p>
+    <p><b>Is the waste really recompute?</b> Run C's average step was 103 ms (3,511 steps in B vs 1,858 in C, duration ÷ steps), above the 86–89 ms of a normal decode step, so many steps were heavier. Yet the prompt and generation counters show zero extra tokens. Either vLLM 0.35 doesn't recompute, or the counters don't count recomputed work. <i>Settled in chapter 8: it recomputes, and the counters skip it.</i></p>
+    <p><b>Not a CPU problem:</b> EngineCore sat at 100% of one core, but <code>nvidia-smi</code> showed sm at 100% in every sample. The CPU is spin-waiting on a busy GPU.</p>
+  </div>
+</section>
+
+<section id="next">
+  <div class="wrap">
+    <div class="ch">Chapter 7</div>
+    <h2>Predictions held when they came from arithmetic, and failed when they came from intuition</h2>
+    <table class="stack">
+      <thead><tr><th>Prediction</th><th>Measured</th><th>Verdict</th></tr></thead>
+      <tbody id="score"></tbody>
+    </table>
+    <h3>The model you can carry forward</h3>
+    <p><b>Throughput ≈ running requests ÷ step time.</b> Step time is mostly the weight read and grows slowly with batch. Running requests are capped by KV capacity ÷ tokens per request. So, while decode is memory-bound, KV cache capacity sets the useful batch, and the useful batch sets throughput. Past it, preemption wastes work and the latency tail explodes while averages look fine.</p>
+    <h3>Levers for the next experiment</h3>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+
+
+<section id="a10g" class="ice">
+  <div class="wrap">
+    <div class="ch">Chapter 8 · Experiment 002 · A10G, 2026-12-16</div>
+    <h2>Twice the bandwidth made every step faster, but the wall stayed where it was</h2>
+    <p>No L4 was free in any zone, so day two ran on a g5.xlarge: an NVIDIA A10G with the same 24 GB of memory and ~600 GB/s of advertised bandwidth instead of ~300. Same model, same vLLM, same commands as 000 and 001.</p>
+    <div class="big">
+      <div><b>29.1</b><span>tokens/s, one request (L4: 16.7)</span></div>
+      <div><b>516 GB/s</b><span>measured read bandwidth, 86% of the spec sheet's 600</span></div>
+      <div class="hot"><b>92%</b><span>of that used by one request (477 GB/s)</span></div>
+    </div>
+    <div class="legend"><span><i style="background:var(--s2)"></i>L4</span><span><i style="background:var(--s1)"></i>A10G</span></div>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Time per decode step, ms</div>
+        <div class="rows" id="gpuStep"></div>
+        <figcaption>Each step is ~1.7× shorter at every batch size: most of a step is the weight read, and the A10G's bus is ~1.7× faster in practice.</figcaption>
+      </figure>
+      <figure>
+        <div class="ftitle">256 requests at t=0: end-to-end seconds per request (p50 to p95)</div>
+        <div class="rows" id="gpuE2e"></div>
+        <figcaption>L4: 001 run C. A10G: the 256-request benchmark with BF16 KV and FlashAttention (config A in chapter 9).</figcaption>
+      </figure>
+    </div>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>256 requests at t=0</th><th>L4</th><th>A10G</th></tr></thead>
+      <tbody>
+        <tr><td>Duration</td><td>191.8 s</td><td>128.0 s</td></tr>
+        <tr><td>Output tokens/s</td><td>667</td><td>1,000</td></tr>
+        <tr><td>TTFT p50 / p95</td><td>5.2 / 146.5 s</td><td>4.8 / 95.8 s</td></tr>
+        <tr><td>TPOT p50 · ITL p50</td><td>149 · 89 ms</td><td>94 · 54 ms</td></tr>
+        <tr><td>Preemptions</td><td>333</td><td>346</td></tr>
+        <tr><td>Average step (duration ÷ steps)</td><td>103 ms</td><td>65 ms</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <h3>Why 1.5–1.7×, not 2×</h3>
+    <p>Most of the gap is the card: it measures 516 GB/s, not 600. The rest: parts of a step that don't scale with bandwidth (sampling, scheduling, kernel launches) weigh more when the step is 34 ms instead of 60, and rebuilding preempted requests is compute work, not a memory read.</p>
+    <h3>The wall is set by memory, and the memory didn't change</h3>
+    <p>The first server held 25,600 KV tokens (L4: 26,112). At 64 requests, 400 tokens each fit and 508 were needed: 16 preemptions. At 128: 93. At 256: 346 (L4: 333). Every time in seconds shrank ~1.5×, but the shape is the same: TTFT mean about 6× the median, and a typical request paused for ~43% of its decode. <b>More bandwidth makes each step faster; only more KV capacity reduces the waiting.</b></p>
+    <p>One detail: KV usage is counted in whole 64-token blocks. At 128 requests each held ~143 tokens, 3 blocks, so 384 of 400 blocks were taken at 96% though the tokens filled only 72%. When all 128 crossed 192 tokens they each wanted a 4th block at the same step: 16 got the last free blocks, the rest forced preemptions until 100 fit.</p>
+    <h3>Settled: preempted requests are recomputed from scratch</h3>
+    <p>The vLLM 0.35.0 source answers chapter 6's open question. <code>_preempt_request</code> frees the request's blocks and sets <code>num_computed_tokens = 0</code>; the victim is the most recently admitted request. The counters can't show it: prompt stats are recorded only for requests with no preemptions. Recompute shows up only as heavier steps: 65 ms on average against 54 ms for a normal one.</p>
+  </div>
+</section>
+
+<section id="fp8">
+  <div class="wrap">
+    <div class="ch">Chapter 9 · Experiment 003 · one knob at a time</div>
+    <h2>An FP8 KV cache holds twice the tokens: runs finish sooner, tokens come slower</h2>
+    <p>Storing each K and V value in 1 byte instead of 2 halves the cache per token, 144 → 72 KiB. vLLM's FlashAttention accepts an FP8 cache only on Hopper and Blackwell GPUs, so on the A10G, FP8 also switches attention to FlashInfer. To change one thing at a time, three configs ran the same 256-request benchmark:</p>
+    <table class="stack">
+      <thead><tr><th>Config</th><th>KV cache</th><th>Attention</th><th>Extra flags</th></tr></thead>
+      <tbody>
+        <tr><td>A (default)</td><td>BF16</td><td>FlashAttention 2</td><td></td></tr>
+        <tr><td>B</td><td>BF16</td><td>FlashInfer</td><td><code>--attention-backend FLASHINFER</code></td></tr>
+        <tr><td>C</td><td>FP8</td><td>FlashInfer</td><td><code>--kv-cache-dtype fp8 --attention-backend FLASHINFER</code></td></tr>
+      </tbody>
+    </table>
+    <div class="legend"><span><i style="background:var(--s1)"></i>A · BF16, FlashAttention</span><span><i style="background:var(--s2)"></i>B · BF16, FlashInfer</span><span><i style="background:var(--s3)"></i>C · FP8, FlashInfer</span></div>
+    <figure>
+      <div class="ftitle">KV cache blocks (64 tokens each) against what 256 requests need</div>
+      <div class="chart" id="chBlocks"><svg></svg><div class="tip"></div></div>
+      <figcaption>A: 30,208 tokens. B: 24,576, because FlashInfer keeps ~0.75 GiB for its workspace (88 blocks). C: 49,152, exactly 2× B on the same memory. Running all 256 to full length would need 2,560 blocks, so every config still preempts.</figcaption>
+    </figure>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Benchmark duration, seconds</div>
+        <div class="rows" id="dur3"></div>
+      </figure>
+      <figure>
+        <div class="ftitle">Output tokens/s over the whole run</div>
+        <div class="rows" id="tps3"></div>
+      </figure>
+    </div>
+    <p><b>FlashInfer alone (A → B) was a wash.</b> Its decode steps were ~10% faster, but it had 19% less KV cache, so it preempted more and needed more steps. 7% slower overall, inside the ~15% that run-to-run noise can explain.</p>
+    <div class="legend"><span><i style="background:var(--ink);border-radius:50%"></i>p50</span><span><i style="background:var(--paper);border:2px solid var(--ink);border-radius:50%"></i>p95</span></div>
+    <div class="two">
+      <figure>
+        <div class="ftitle">Time to first token, seconds (p50 to p95)</div>
+        <div class="rows" id="ttft3"></div>
+        <figcaption>C: 768 blocks is exactly 256 requests × 3 blocks, room for each 128-token prompt plus its first 64 tokens. So all 256 got a first token within seconds. A and B can't even hold all 256 prompts (512 blocks).</figcaption>
+      </figure>
+      <figure>
+        <div class="ftitle">End-to-end time per request, seconds (p50 to p95)</div>
+        <div class="rows" id="e2e3"></div>
+        <figcaption>E2E doesn't care where a request waited, so it's the honest comparison: C's p95 is 24% better than A's.</figcaption>
+      </figure>
+    </div>
+    <h3>The waiting moved from before the first token to between tokens</h3>
+    <p>In C, after ~64 generated tokens all 256 requests want a 4th block in the same step, and most get preempted after they have started. That pause counts in TPOT, not TTFT. And each step carries more requests: more KV to read and more attention math, plus FP8 → BF16 conversion, which the A10G does in software because it has no FP8 tensor cores (the cache is FP8; the math stays BF16).</p>
+    <figure>
+      <div class="ftitle">Per-token time at p50, ms: normal step (solid) + stall (hatched) = TPOT</div>
+      <div class="rows" id="tpot3"></div>
+    </figure>
+    <h3>Fewer, heavier steps: steps × average step = duration</h3>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Config</th><th>Steps</th><th>Average step</th><th>Duration</th><th>Tokens per step</th><th>Preemptions</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>1,959</td><td>65.3 ms</td><td>128.0 s</td><td>82</td><td>346</td></tr>
+        <tr><td>B</td><td>2,318</td><td>59.1 ms</td><td>137.0 s</td><td>69</td><td>400</td></tr>
+        <tr><td>C</td><td>1,291</td><td>73.2 ms</td><td><b>94.5 s</b></td><td>124</td><td>294</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>From B to C, each step carried 80% more tokens but took only 24% longer, because most of a step is the same 16 GB weight read. 44% fewer steps × 24% longer steps ≈ 31% less time. That's still bandwidth-bound: a step's time is set by the bytes it reads, and a bigger batch reads more of them.</p>
+    <div class="big">
+      <div class="hot"><b>−26%</b><span>run time, default A → FP8 C</span></div>
+      <div class="hot"><b>+35%</b><span>output tokens/s</span></div>
+      <div><b>−24%</b><span>E2E p95</span></div>
+      <div><b>+41%</b><span>TPOT p50: each token comes slower</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="trap" class="ice">
+  <div class="wrap">
+    <div class="ch">Chapter 10 · A measurement trap</div>
+    <h2>A fresh torch.compile shrank the KV cache by 0.66 GiB</h2>
+    <p>At startup vLLM loads the weights, compiles the model, runs one full-size test step and keeps that step's peak temporary memory free for good, then gives the KV cache whatever is left. The compile result is cached on disk and reused when the server starts again with the same settings; change a setting (such as the KV dtype) and the next start compiles fresh. Every fresh compile measured a 1.19 GiB peak; every cached start measured 0.53 GiB.</p>
+    <figure>
+      <div class="ftitle">Config C's memory (GiB of 22.08): first start, fresh compile</div>
+      <div class="mem" id="memFresh"></div>
+      <div class="ftitle" style="margin-top:14px">Config C's memory: restart, compile loaded from cache</div>
+      <div class="mem" id="memWarm"></div>
+      <div class="legend" id="memLeg2"></div>
+      <figcaption>Same weights and graphs; only the reserve changed, and the KV cache paid for it: 624 blocks instead of 768. Why the fresh compile inflates the peak is a guess (the compiler's own memory counted in the test step), not yet checked in the code.</figcaption>
+    </figure>
+    <table class="stack">
+      <thead><tr><th>Start</th><th>Compile</th><th>Peak reserve</th><th>KV tokens</th><th>Used in results?</th></tr></thead>
+      <tbody>
+        <tr><td>A, first server of the day</td><td>fresh</td><td>1.19 GiB</td><td>25,600</td><td>Only for 002's ladder, which ran on it</td></tr>
+        <tr><td>A, restart</td><td>cached</td><td>0.53 GiB</td><td>30,208</td><td>Yes</td></tr>
+        <tr><td>B</td><td>cached</td><td>0.53 GiB</td><td>24,576</td><td>Yes</td></tr>
+        <tr><td>C, first start</td><td>fresh</td><td>1.19 GiB</td><td>39,936</td><td>No: rerun</td></tr>
+        <tr><td>C, restart</td><td>cached</td><td>0.53 GiB</td><td>49,152</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+    <p><b>What it nearly taught us wrongly:</b> before the pattern was spotted, FP8 looked like it gave only 1.63× the tokens, and FlashInfer looked like it cost 16 blocks instead of 88. <b>Rule from now on:</b> after changing a setting, restart the server once before benchmarking, and record the startup KV line of the server the benchmark actually ran on.</p>
+  </div>
+</section>
+
+<section id="today">
+  <div class="wrap">
+    <div class="ch">Chapter 11 · Scorecard for day two</div>
+    <h2>Capacity was the lever: arithmetic predicted it, and the tradeoff showed up in TPOT</h2>
+    <table class="stack">
+      <thead><tr><th>Prediction</th><th>Measured</th><th>Verdict</th></tr></thead>
+      <tbody id="score2"></tbody>
+    </table>
+    <h3>Levers for the next experiment</h3>
+    <div class="cards" id="cards2"></div>
+  </div>
+</section>
+
+<footer><div class="wrap">Sources: experiments/000-batching-and-kv-cache, 001-latency-under-overload, 002-a10g-baseline and 003-fp8-kv-cache (READMEs, measurements.csv). Chapters 1–7: g6.xlarge, NVIDIA L4 (72 W), 2026-12-13. Chapters 8–11: g5.xlarge, NVIDIA A10G (300 W), 2026-12-16. vLLM 0.35.0, Qwen/Qwen3-8B with BF16 weights.</div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const fmt=x=>Math.round(x).toLocaleString('en-US');
+
+/* ---------- hero simulator ---------- */
+const KV=26112, NB=408, W=16.4, BW=274, BYTES=147456;
+function sim(n,ctx){
+  const fit=Math.floor(KV/ctx), run=Math.min(n,fit), wait=n-run;
+  const kvGB=run*ctx*BYTES/1e9, wms=W/BW*1000, kms=kvGB/BW*1000, oms=0.06*run, step=wms+kms+oms;
+  return {fit,run,wait,step,wms,kms,oms,tps:run/step*1000,per:1000/step};
+}
+const kvEl=$('kv'); kvEl.innerHTML='<i></i>'.repeat(NB); const cells=[...kvEl.children];
+const presets=[['1 request',1,258],['16 requests',16,400],['64 early',64,250],['64 at 408+',64,460],['128 at peak',128,200],['256 (exp 001)',256,400]];
+$('presets').innerHTML=presets.map((p,i)=>`<button type="button" data-i="${i}">${p[0]}</button>`).join('');
+function render(){
+  const n=+$('n').value, ctx=+$('c').value, s=sim(n,ctx);
+  $('nv').textContent=n; $('cv').textContent=ctx;
+  $('rRun').textContent=s.run; $('rWait').textContent=s.wait;
+  $('wBox').className=s.wait?'bad':'';
+  $('rStep').textContent=s.step.toFixed(0)+' ms'; $('rTps').textContent=fmt(s.tps);
+  const used=s.run*ctx;
+  cells.forEach((c,i)=>{const t=i*64; c.className=t<used?(Math.floor(t/ctx)%2?'b':'a'):''});
+  $('wait').innerHTML=s.wait?'<i></i>'.repeat(s.wait):'<span class="cap" style="margin:0">none, everyone fits</span>';
+  const tot=110;
+  $('stepbar').innerHTML=`<div style="width:${s.wms/tot*100}%;background:var(--ink)" title="weights ${s.wms.toFixed(1)} ms"></div><div style="width:${s.kms/tot*100}%;background:var(--s1)" title="KV read ${s.kms.toFixed(1)} ms"></div><div style="width:${s.oms/tot*100}%;background:var(--s3)" title="overhead ${s.oms.toFixed(1)} ms"></div>`;
+  const pct=Math.min(100,used/KV*100);
+  const st=$('status');
+  if(s.wait){st.className='status bad';st.textContent=`KV cache full: only ${s.fit} requests of ${ctx} tokens fit. ${s.wait} wait or get evicted. Each running user gets ${s.per.toFixed(1)} tok/s.`}
+  else{st.className='status';st.textContent=`KV cache ${pct.toFixed(0)}% used. All ${n} run together, ${s.per.toFixed(1)} tok/s each (alone: 16.7).`}
+}
+$('n').addEventListener('input',render); $('c').addEventListener('input',render);
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const p=presets[+b.dataset.i];$('n').value=p[1];$('c').value=p[2];render()});
+render();
+
+/* ---------- bar rows helper ---------- */
+function rows(el,data,max,color){
+  el.innerHTML=data.map(d=>`<div class="row" title="${d.tip||''}"><span class="lab">${d.l}</span><div class="tr"><div class="fl" style="width:${d.v/max*100}%;background:${d.c||color}"></div></div><span class="v">${d.t}${d.s?`<small>${d.s}</small>`:''}</span></div>`).join('');
+}
+rows($('tpsRows'),[
+  {l:'1',v:16.7,t:'16.7',s:'baseline'},
+  {l:'16',v:249.6,t:'~245',s:'15×'},
+  {l:'64',v:838,t:'838',s:'50×'},
+  {l:'128',v:1587,t:'1,587',s:'95×, one window'}],1587,'var(--s1)');
+rows($('stepRows'),[
+  {l:'1 req',v:60,t:'60 ms',s:'16.7 tok/s each'},
+  {l:'16 req',v:65,t:'~65 ms',s:'15.3 each'},
+  {l:'64 req',v:76,t:'~76 ms',s:'13.1 each'},
+  {l:'128 req',v:81,t:'~81 ms',s:'12.4 each'}],90,'var(--ink)');
+$('dots64').innerHTML=Array.from({length:64},(_,i)=>`<circle cx="${660+(i%16)*13}" cy="${100+Math.floor(i/16)*16}" r="5"/>`).join('');
+
+/* memory */
+const mem=[['Weights',15.27,'var(--ink)','var(--paper)'],['Activations',1.19,'#5d7c88'],['CUDA graphs',0.53,'#8aa3ad'],['KV cache',3.59,'var(--s1)','#fff'],['Not allocated',1.5,'var(--soft)']];
+$('mem').innerHTML=mem.map(m=>`<div style="flex:${m[1]};background:${m[2]};color:${m[3]||'var(--mute)'}" title="${m[0]}: ${m[1]} GiB">${m[1]>3?m[0]+' '+m[1]:''}</div>`).join('');
+$('memLeg').innerHTML=mem.map(m=>`<span><i style="background:${m[2]};${m[0]==='Not allocated'?'outline:1px solid var(--line)':''}"></i>${m[0]} ${m[1]}</span>`).join('');
+rows($('fitRows'),[
+  {l:'204 tok',v:128,t:'128',s:'128-run fills here'},
+  {l:'408 tok',v:64,t:'64',s:'64-run fills here'},
+  {l:'508 tok',v:51,t:'51',s:'000 request, full'},
+  {l:'628 tok',v:41,t:'41',s:'001 request, full'}],128,'var(--s1)');
+
+/* ---------- line / bar charts ---------- */
+const r64=[[0,748.9,31.4,64,0,0],[10,838.2,67.6,64,0,0],[20,787.2,94.3,64,0,0],[30,684.2,100,55,9,18],[40,141.2,0,0,0,0]];
+const r128=[[0,510.3,31.4,128,0,0],[10,1587.2,94.3,128,0,0],[20,1205.1,100,83,45,51],[30,836,100,59,69,28],[40,605.7,38.1,73,0,12],[50,893.9,58.7,59,0,0],[60,631,35.9,24,0,0],[70,130.2,0,0,0,0]];
+const charts=[];
+function chart(id,h,draw){const box=$(id),svg=box.querySelector('svg'),tip=box.querySelector('.tip');const go=()=>{const w=svg.clientWidth||600;svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.style.height=h+'px';draw(svg,w,h,tip,box)};charts.push(go);const ro=new ResizeObserver(go);ro.observe(svg)}
+function axes(w,h,m,xmax,ymax,yt,xt,xl,yfmt){
+  const X=x=>m.l+x/xmax*(w-m.l-m.r),Y=y=>h-m.b-y/ymax*(h-m.t-m.b);let s='';
+  yt.forEach(v=>{s+=`<line x1="${m.l}" x2="${w-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" opacity="${v?0.12:0.4}"/><text x="${m.l-8}" y="${Y(v)+4}" text-anchor="end" fill="var(--mute)">${yfmt(v)}</text>`});
+  xt.forEach(v=>{s+=`<text x="${X(v)}" y="${h-m.b+18}" text-anchor="middle" fill="var(--mute)">${v}</text>`});
+  if(xl)s+=`<text x="${w-m.r}" y="${h-2}" text-anchor="end" fill="var(--mute)">${xl}</text>`;
+  return {X,Y,s};
+}
+function hover(svg,box,tip,X,Y,m,w,h,xs,label){
+  svg.insertAdjacentHTML('beforeend',`<line class="xh" y1="${m.t}" y2="${h-m.b}" stroke="currentColor" opacity="0" stroke-dasharray="3 3"/><rect class="hit" x="${m.l}" y="0" width="${w-m.l-m.r}" height="${h}" fill="transparent"/>`);
+  const xh=svg.querySelector('.xh'),hit=svg.querySelector('.hit');
+  const move=e=>{const r=svg.getBoundingClientRect();const px=e.clientX-r.left;let best=xs[0];xs.forEach(x=>{if(Math.abs(X(x)-px)<Math.abs(X(best)-px))best=x});
+    xh.setAttribute('x1',X(best));xh.setAttribute('x2',X(best));xh.setAttribute('opacity',.5);
+    tip.innerHTML=label(best);tip.style.opacity=1;const tx=X(best);tip.style.left=Math.min(tx+12,w-tip.offsetWidth-4)+'px';tip.style.top=(m.t)+'px'};
+  hit.addEventListener('pointermove',move);hit.addEventListener('pointerleave',()=>{tip.style.opacity=0;xh.setAttribute('opacity',0)});
+}
+function path(pts,X,Y){return pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('')}
+const m={l:52,r:14,t:16,b:34};
+const xs=[0,10,20,30,40,50,60,70];
+const find=(r,x)=>r.find(p=>p[0]===x);
+chart('chTps',280,(svg,w,h,tip,box)=>{
+  const a=axes(w,h,m,70,1700,[0,400,800,1200,1600],xs,'seconds',v=>fmt(v));let s=a.s;
+  [[r64,'var(--s1)',1],[r128,'var(--s2)',1]].forEach(([r,c,k])=>{
+    s+=`<path d="${path(r.map(p=>[p[0],p[k]]),a.X,a.Y)}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    r.forEach(p=>{s+=`<circle cx="${a.X(p[0])}" cy="${a.Y(p[1])}" r="${p[5]?6:3.5}" fill="${p[5]?'var(--acc)':c}" stroke="var(--bg)" stroke-width="2"/>`});
+  });
+  s+=`<text x="${a.X(10)+10}" y="${a.Y(1587)+4}" fill="currentColor" font-weight="600">128 req · 1,587</text>`;
+  s+=`<text x="${a.X(10)}" y="${a.Y(838)-12}" text-anchor="middle" fill="currentColor" font-weight="600">64 req · 838</text>`;
+  svg.innerHTML=s;
+  hover(svg,box,tip,a.X,a.Y,m,w,h,xs,x=>{const p=find(r64,x),q=find(r128,x);return `<b>t = ${x} s</b><br>`+(p?`64 req: ${p[1]} tok/s${p[5]?`, ${p[5]} preemptions`:''}<br>`:'')+(q?`128 req: ${q[1]} tok/s${q[5]?`, ${q[5]} preemptions`:''}`:'')});
+});
+chart('chKv',280,(svg,w,h,tip,box)=>{
+  const a=axes(w,h,m,70,100,[0,25,50,75,100],xs,'seconds',v=>v+'%');let s=a.s;
+  [[r64,'var(--s1)'],[r128,'var(--s2)']].forEach(([r,c])=>{
+    s+=`<path d="${path(r.map(p=>[p[0],p[2]]),a.X,a.Y)}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    r.forEach(p=>{s+=`<circle cx="${a.X(p[0])}" cy="${a.Y(p[2])}" r="${p[5]?6:3.5}" fill="${p[5]?'var(--acc)':c}" stroke="var(--bg)" stroke-width="2"/>`});
+  });
+  svg.innerHTML=s;
+  hover(svg,box,tip,a.X,a.Y,m,w,h,xs,x=>{const p=find(r64,x),q=find(r128,x);return `<b>t = ${x} s</b><br>`+(p?`64 req: ${p[2]}% KV<br>`:'')+(q?`128 req: ${q[2]}% KV`:'')});
+});
+chart('chRun',250,(svg,w,h,tip,box)=>{
+  const a=axes(w,h,m,75,140,[0,40,80,120],xs,'seconds',v=>v);let s=a.s;const bw=Math.max(8,(a.X(10)-a.X(0))*.6);
+  r128.forEach(p=>{const x=a.X(p[0]+2.5)-bw/2;
+    if(p[3])s+=`<rect x="${x}" y="${a.Y(p[3])}" width="${bw}" height="${a.Y(0)-a.Y(p[3])}" fill="var(--s2)" rx="3"/>`;
+    if(p[4])s+=`<rect x="${x}" y="${a.Y(p[3]+p[4])}" width="${bw}" height="${a.Y(p[3])-a.Y(p[3]+p[4])-2}" fill="var(--acc)" rx="3"/>`;
+  });
+  svg.innerHTML=s;
+  const ax={...a,X:x=>a.X(x+2.5)};
+  hover(svg,box,tip,ax.X,a.Y,m,w,h,xs,x=>{const q=find(r128,x);return `<b>t = ${x} s</b><br>running ${q[3]}, waiting ${q[4]}<br>${q[1]} tok/s`});
+});
+chart('chWave',230,(svg,w,h,tip,box)=>{
+  const mm={l:52,r:14,t:16,b:34};const a=axes(w,h,mm,280,48,[0,20,40],[0,40,80,120,160,200,240,280],'seconds, run B (capped at 40)',v=>v);let s=a.s;
+  for(let i=0;i<7;i++){const n=i<6?40:16;s+=`<rect x="${a.X(i*40)+1}" y="${a.Y(n)}" width="${a.X(40)-a.X(0)-2}" height="${a.Y(0)-a.Y(n)}" fill="var(--s2)" rx="3" opacity="${i%2?0.75:1}"/>`;
+    if(a.X(40)-a.X(0)>46)s+=`<text x="${a.X(i*40+20)}" y="${a.Y(n)+16}" text-anchor="middle" fill="#fff" font-weight="600">${n}</text>`}
+  [[122.8,'TTFT p50 123 s'],[245.7,'p95 246 s']].forEach(([t,l])=>{s+=`<line x1="${a.X(t)}" x2="${a.X(t)}" y1="${mm.t}" y2="${a.Y(0)}" stroke="var(--acc)" stroke-width="2" stroke-dasharray="4 3"/><text x="${a.X(t)-6}" y="${mm.t+10}" text-anchor="end" fill="currentColor" font-weight="600">${l}</text>`});
+  svg.innerHTML=s;
+  hover(svg,box,tip,x=>a.X(x),a.Y,mm,w,h,[20,60,100,140,180,220,260],x=>{const i=(x-20)/40;return `<b>Wave ${i+1}</b>: ${i<6?40:16} requests<br>start ≈ ${i*40} s, end ≈ ${i*40+40} s<br>500 steps × ~80 ms`});
+});
+
+/* ---------- 001 comparisons ---------- */
+const runs=[{l:'A uncapped',c:'var(--s1)'},{l:'B cap 40',c:'var(--s2)'},{l:'C uncapped',c:'var(--s3)'}];
+function rng(el,data,max){el.innerHTML=data.map((d,i)=>`<div class="row" title="p50 ${d[0]} s, p95 ${d[1]} s"><span class="lab">${runs[i].l}</span><div class="rng" style="color:${runs[i].c}"><div class="ln" style="left:${d[0]/max*100}%;width:${(d[1]-d[0])/max*100}%"></div><div class="dt" style="left:${d[0]/max*100}%"></div><div class="dt o" style="left:${d[1]/max*100}%"></div></div><span class="v">${d[0]} s<small>p95 ${d[1]} s</small></span></div>`).join('')}
+rng($('ttftRows'),[[5.3,143.9],[122.8,245.7],[5.2,146.5]],290);
+rng($('e2eRows'),[[128.9,214.1],[163.1,279.7],[124,190]],290);
+$('tpotRows').innerHTML=[[86,137],[78,80],[89,149]].map((d,i)=>`<div class="row" title="ITL p50 ${d[0]} ms, TPOT p50 ${d[1]} ms"><span class="lab">${runs[i].l}</span><div class="tr" style="display:flex;gap:2px"><div style="width:${d[0]/160*100}%;background:${runs[i].c};border-radius:4px 0 0 4px"></div><div class="stall" style="width:${(d[1]-d[0])/160*100}%"></div></div><span class="v">${d[1]} ms<small>${d[1]-d[0]} ms stalled</small></span></div>`).join('');
+rows($('avgRows'),[{l:'A uncapped',v:593,t:'593',c:runs[0].c},{l:'B cap 40',v:458,t:'458',c:runs[1].c},{l:'C uncapped',v:667,t:'667',c:runs[2].c}],700);
+rows($('durRows'),[{l:'A uncapped',v:215.9,t:'216 s',c:runs[0].c},{l:'B cap 40',v:279.8,t:'280 s',c:runs[1].c},{l:'C uncapped',v:191.8,t:'192 s',c:runs[2].c}],300);
+
+/* ---------- scorecard + next ---------- */
+const score=[
+  ['One request ≤ ~19 tok/s (300 GB/s ÷ 16.4 GB)','16.7 tok/s, 91% of peak bandwidth',1],
+  ['Batching scales almost linearly, each user slows a little','16 req: 15× throughput, −8% per user',1],
+  ['64 × 508 tokens won\'t fit; trouble past ~408 tokens each','KV 100%, 18 preemptions, 9 evicted',1],
+  ['128 requests would peak near 800 tok/s again','1,587 tok/s: 64 was not a ceiling',0],
+  ['256 requests: step ≈ 81 ms','ITL p50 86–89 ms',1],
+  ['Capping at 40 removes preemption waste, raises throughput','458 vs 593–667 tok/s; p50 E2E 163 s vs 124–129 s',0]];
+$('score').innerHTML=score.map(s=>`<tr><td>${s[0]}</td><td>${s[1]}</td><td class="${s[2]?'ok':'no'}">${s[2]?'Held':'Wrong'}</td></tr>`).join('');
+const cards=[
+  ['FP8 KV cache · done in ch. 9','--kv-cache-dtype fp8 halves 144 KiB/token: ~52k tokens, ~83 full requests instead of 41, and less KV read per step. Expect fewer preemptions at 256.'],
+  ['Sweep the cap','--max-num-seqs 64, 96, 128, three runs each. 40 was too cautious; uncapped wastes work. Find the peak in between.'],
+  ['Settle recompute · done in ch. 8','Read vLLM 0.35\'s scheduler and metrics source: are preempted requests recomputed, and why do counters show zero extra tokens?'],
+  ['Realistic arrivals','--request-rate with Poisson arrivals instead of everything at t=0. Overload at t=0 is the worst case, not the usual one.']];
+$('cards').innerHTML=cards.map(c=>`<div><h3>${c[0]}</h3><p>${c[1]}</p></div>`).join('');
+
+/* ---------- 002: L4 vs A10G ---------- */
+const L4c='var(--s2)',AGc='var(--s1)';
+rows($('gpuStep'),[
+  {l:'1 · L4',v:60,t:'60 ms',c:L4c},{l:'1 · A10G',v:34,t:'34 ms',s:'1.76× faster',c:AGc},
+  {l:'16 · L4',v:65,t:'65 ms',c:L4c},{l:'16 · A10G',v:38,t:'38 ms',s:'1.71×',c:AGc},
+  {l:'64 · L4',v:76,t:'76 ms',c:L4c},{l:'64 · A10G',v:45,t:'45 ms',s:'1.69×',c:AGc}],80);
+function rngL(el,data,list,max,u){el.innerHTML=data.map((d,i)=>`<div class="row" title="p50 ${d[0]} ${u}, p95 ${d[1]} ${u}"><span class="lab">${list[i].l}</span><div class="rng" style="color:${list[i].c}"><div class="ln" style="left:${d[0]/max*100}%;width:${(d[1]-d[0])/max*100}%"></div><div class="dt" style="left:${d[0]/max*100}%"></div><div class="dt o" style="left:${d[1]/max*100}%"></div></div><span class="v">${d[0]} ${u}<small>p95 ${d[1]} ${u}</small></span></div>`).join('')}
+rngL($('gpuE2e'),[[124,190],[81.7,123.3]],[{l:'L4',c:L4c},{l:'A10G',c:AGc}],200,'s');
+
+/* ---------- 003: three configs ---------- */
+const cfg=[{l:'A BF16·FA',c:'var(--s1)'},{l:'B BF16·FI',c:'var(--s2)'},{l:'C FP8·FI',c:'var(--s3)'}];
+const by=(d,max)=>d.map((x,i)=>({l:cfg[i].l,v:x[0],t:x[1],s:x[2],c:cfg[i].c}));
+rows($('dur3'),by([[128.0,'128 s','default'],[137.0,'137 s','+7% vs A'],[94.5,'94.5 s','−31% vs B']]),140);
+rows($('tps3'),by([[1000,'1,000','default'],[934,'934','−7% vs A'],[1354,'1,354','+45% vs B']]),1400);
+rngL($('ttft3'),[[4.8,95.8],[4.3,108.3],[4.6,8.5]],cfg,115,'s');
+rngL($('e2e3'),[[81.7,123.3],[83.2,135.3],[71.1,93.8]],cfg,140,'s');
+$('tpot3').innerHTML=[[54,94.4],[48.5,81.9],[53.2,133.3]].map((d,i)=>`<div class="row" title="ITL p50 ${d[0]} ms, TPOT p50 ${d[1]} ms"><span class="lab">${cfg[i].l}</span><div class="tr" style="display:flex;gap:2px"><div style="width:${d[0]/140*100}%;background:${cfg[i].c};border-radius:4px 0 0 4px"></div><div class="stall" style="width:${(d[1]-d[0])/140*100}%"></div></div><span class="v">${Math.round(d[1])} ms<small>${Math.round(d[1]-d[0])} ms stalled</small></span></div>`).join('');
+const blk=[[472,30208,47],[384,24576,38],[768,49152,76]];
+chart('chBlocks',210,(svg,w,h,tip,box)=>{
+  const mm={l:92,r:16,t:44,b:30},X=v=>mm.l+v/800*(w-mm.l-mm.r),bh=30,gp=14;let s='';
+  [0,200,400,600,800].forEach(v=>{s+=`<line x1="${X(v)}" x2="${X(v)}" y1="${mm.t-4}" y2="${h-mm.b}" stroke="currentColor" opacity="${v?0.12:0.4}"/><text x="${X(v)}" y="${h-mm.b+18}" text-anchor="middle" fill="var(--mute)">${v}</text>`});
+  blk.forEach((r,i)=>{const y=mm.t+i*(bh+gp);s+=`<text x="${mm.l-10}" y="${y+bh/2+4}" text-anchor="end" fill="var(--mute)">${cfg[i].l}</text><rect x="${X(0)}" y="${y}" width="${X(r[0])-X(0)-2}" height="${bh}" rx="4" fill="${cfg[i].c}"/><text x="${X(r[0])-10}" y="${y+bh/2+5}" text-anchor="end" fill="#fff" font-weight="600">${r[0]}</text><rect class="hb" data-i="${i}" x="0" y="${y-gp/2}" width="${w}" height="${bh+gp}" fill="transparent"/>`});
+  [[512,'all 256 prompts',14],[768,'+ first 64 tokens each',30]].forEach(([v,l,ty])=>{s+=`<line x1="${X(v)}" x2="${X(v)}" y1="${ty+4}" y2="${h-mm.b}" stroke="var(--acc)" stroke-width="2" stroke-dasharray="4 3"/><text x="${X(v)-6}" y="${ty}" text-anchor="end" fill="currentColor" font-weight="600">${l}</text>`});
+  svg.innerHTML=s;
+  svg.querySelectorAll('.hb').forEach(el=>{el.addEventListener('pointermove',e=>{const i=+el.dataset.i,r=blk[i],b=svg.getBoundingClientRect();tip.innerHTML=`<b>${cfg[i].l}</b><br>${r[0]} blocks = ${r[1].toLocaleString('en-US')} tokens<br>${r[2]} requests fit at full length`;tip.style.opacity=1;tip.style.left=Math.min(e.clientX-b.left+12,w-tip.offsetWidth-4)+'px';tip.style.top=(e.clientY-b.top+12)+'px'});el.addEventListener('pointerleave',()=>{tip.style.opacity=0})});
+});
+
+/* ---------- compile trap ---------- */
+const memC=[['Weights',15.27,'var(--ink)','var(--paper)'],['CUDA graphs',0.84,'#8aa3ad'],['Peak reserve',0,'var(--acc)','#fff'],['KV cache',0,'var(--s3)','#fff'],['Workspace, margins, other',0,'var(--soft)']];
+function memBar(el,res,kv){const d=memC.map(m=>[...m]);d[2][1]=res;d[3][1]=kv;d[4][1]=+(22.08-15.27-0.84-res-kv).toFixed(2);el.innerHTML=d.map(m=>`<div style="flex:${m[1]};background:${m[2]};color:${m[3]||'var(--mute)'}" title="${m[0]}: ${m[1]} GiB">${m[1]>2.5?m[0]+' '+m[1]:(m[1]>=1.1?m[1]:'')}</div>`).join('')}
+memBar($('memFresh'),1.19,2.74);memBar($('memWarm'),0.53,3.38);
+$('memLeg2').innerHTML=memC.map(m=>`<span><i style="background:${m[2]};${m[2]==='var(--soft)'?'outline:1px solid var(--line)':''}"></i>${m[0]}</span>`).join('')+'<span>KV: 2.74 → 3.38 GiB · reserve: 1.19 → 0.53 GiB</span>';
+
+/* ---------- scorecard 2 ---------- */
+const score2=[
+  ['A10G, one request ≈ 33 tok/s (600 GB/s × 0.9 ÷ 16.4 GB)','29.1 tok/s: the card delivers 516 GB/s, not 600','Wrong'],
+  ['Same 24 GB → the wall in the same place','25,600 tokens vs 26,112; preemptions at 64 and 128 again','Held'],
+  ['FlashInfer alone changes little','7% slower overall, within run-to-run noise','Held'],
+  ['FP8 halves bytes per token → 2× the tokens','Exactly 2× on the same backend: 49,152 vs 24,576','Held'],
+  ['FP8 → fewer preemptions, lower p95 TTFT, more throughput','294 vs 400 · 8.5 s vs 108 s · +45%','Held'],
+  ['(not predicted) Per-token speed','TPOT p50 +63%: the waiting moved after the first token','Missed']];
+$('score2').innerHTML=score2.map(s=>`<tr><td>${s[0]}</td><td>${s[1]}</td><td class="${s[2]==='Held'?'ok':'no'}">${s[2]}</td></tr>`).join('');
+const cards2=[
+  ['Sweep the cap, on FP8','--max-num-seqs between 76 and uncapped. With 768 blocks, how many running requests give the best E2E?'],
+  ['Realistic arrivals','--request-rate with Poisson arrivals instead of everything at t=0. Does FP8 still help when the queue is short?'],
+  ['FP8 on an FP8 GPU','The L4 (Ada) has FP8 tensor cores and does the math in FP8 directly. Rerun A, B and C there when capacity returns.'],
+  ['Confirm the compile trap','Read the vLLM source: what does a fresh torch.compile leave allocated during the startup test step?']];
+$('cards2').innerHTML=cards2.map(c=>`<div><h3>${c[0]}</h3><p>${c[1]}</p></div>`).join('');
+
+new MutationObserver(()=>charts.forEach(f=>f())).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+}
+</script>
+</body>
+</html>
